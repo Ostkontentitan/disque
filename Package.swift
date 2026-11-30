@@ -10,7 +10,8 @@ let package = Package(
     targets: [
         .executableTarget(
             name: "Disque",
-            path: "Sources/Disque"
+            path: "Sources",
+            sources: ["Disque", "Shared"]
         ),
         .testTarget(
             name: "DisqueTests",
