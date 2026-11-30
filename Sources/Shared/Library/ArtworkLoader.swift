@@ -1,14 +1,20 @@
-import AppKit
 import Foundation
 import ImageIO
+#if os(macOS)
+import AppKit
+typealias PlatformImage = NSImage
+#else
+import UIKit
+typealias PlatformImage = UIImage
+#endif
 
 /// Loads, downsamples and caches album artwork from embedded tags or cover files next to the music.
 final class ArtworkLoader: @unchecked Sendable {
     static let shared = ArtworkLoader()
 
     private final class Entry {
-        let image: NSImage?
-        init(_ image: NSImage?) { self.image = image }
+        let image: PlatformImage?
+        init(_ image: PlatformImage?) { self.image = image }
     }
 
     private final class CancelFlag: @unchecked Sendable {
@@ -29,6 +35,10 @@ final class ArtworkLoader: @unchecked Sendable {
 
     private init() {
         cache.countLimit = 800
+        #if os(iOS)
+        // Phones have far less memory to spare; entries cost their decoded size in bytes.
+        cache.totalCostLimit = 96 * 1024 * 1024
+        #endif
         queue = OperationQueue()
         queue.name = "Disque.Artwork"
         queue.maxConcurrentOperationCount = 4
@@ -40,16 +50,16 @@ final class ArtworkLoader: @unchecked Sendable {
     }
 
     /// Returns `nil` when not cached yet (or cached as missing).
-    func cachedImage(for request: ArtworkRequest, pixelSize: Int) -> NSImage? {
+    func cachedImage(for request: ArtworkRequest, pixelSize: Int) -> PlatformImage? {
         cache.object(forKey: key(request, pixelSize))?.image
     }
 
-    func image(for request: ArtworkRequest, pixelSize: Int) async -> NSImage? {
+    func image(for request: ArtworkRequest, pixelSize: Int) async -> PlatformImage? {
         let keyString = "\(request.key)@\(pixelSize)"
         if let hit = cache.object(forKey: keyString as NSString) { return hit.image }
         let flag = CancelFlag()
         return await withTaskCancellationHandler {
-            await withCheckedContinuation { (continuation: CheckedContinuation<NSImage?, Never>) in
+            await withCheckedContinuation { (continuation: CheckedContinuation<PlatformImage?, Never>) in
                 queue.addOperation { [self] in
                     let cacheKey = keyString as NSString
                     if flag.isCancelled {
@@ -61,7 +71,7 @@ final class ArtworkLoader: @unchecked Sendable {
                         return
                     }
                     let image = decode(request, pixelSize: pixelSize)
-                    cache.setObject(Entry(image), forKey: cacheKey)
+                    cache.setObject(Entry(image), forKey: cacheKey, cost: Self.cost(of: image))
                     continuation.resume(returning: image)
                 }
             }
@@ -70,7 +80,7 @@ final class ArtworkLoader: @unchecked Sendable {
         }
     }
 
-    private func decode(_ request: ArtworkRequest, pixelSize: Int) -> NSImage? {
+    private func decode(_ request: ArtworkRequest, pixelSize: Int) -> PlatformImage? {
         if let path = request.embeddedPath, let data = Self.embeddedArtwork(path: path),
            let image = Self.thumbnail(source: CGImageSourceCreateWithData(data as CFData, nil), maxPixel: pixelSize) {
             return image
@@ -88,7 +98,7 @@ final class ArtworkLoader: @unchecked Sendable {
         return AVMetadataReader.artworkBlocking(url: url)
     }
 
-    private static func thumbnail(source: CGImageSource?, maxPixel: Int) -> NSImage? {
+    private static func thumbnail(source: CGImageSource?, maxPixel: Int) -> PlatformImage? {
         guard let source else { return nil }
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -97,7 +107,20 @@ final class ArtworkLoader: @unchecked Sendable {
             kCGImageSourceThumbnailMaxPixelSize: maxPixel,
         ]
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        #if os(macOS)
         return NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
+        #else
+        return UIImage(cgImage: image)
+        #endif
+    }
+
+    private static func cost(of image: PlatformImage?) -> Int {
+        guard let image else { return 0 }
+        #if os(macOS)
+        return Int(image.size.width * image.size.height) * 4
+        #else
+        return Int(image.size.width * image.scale * image.size.height * image.scale) * 4
+        #endif
     }
 
     /// Finds a cover image file in the album folder (or its parent for CD1/CD2 style folders).

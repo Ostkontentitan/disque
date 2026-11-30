@@ -1,11 +1,11 @@
-// Renders Resources/AppIcon.icns (a black vinyl record on an accent-blue squircle).
+// Renders the app icon: a black vinyl record on an accent-blue background.
 // The bright background keeps the icon visible against dark Docks and taskbars.
-// Usage: swift scripts/make-icon.swift
+// Usage: swift scripts/make-icon.swift       → Resources/AppIcon.icns (macOS squircle with shadow)
+//        swift scripts/make-icon.swift ios   → the iOS app's 1024 px icon (full bleed; iOS rounds the corners)
 import AppKit
 
 let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-let iconset = FileManager.default.temporaryDirectory.appendingPathComponent("Disque-\(UUID().uuidString).iconset")
-try FileManager.default.createDirectory(at: iconset, withIntermediateDirectories: true)
+let forIOS = CommandLine.arguments.dropFirst().first == "ios"
 
 func srgb(_ red: CGFloat, _ green: CGFloat, _ blue: CGFloat) -> NSColor {
     NSColor(srgbRed: red, green: green, blue: blue, alpha: 1)
@@ -15,24 +15,31 @@ func circle(_ center: NSPoint, _ radius: CGFloat) -> NSBezierPath {
     NSBezierPath(ovalIn: NSRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
 }
 
-func render(size: Int) -> Data {
+/// `fullBleed` draws the design over the whole canvas with no alpha (iOS applies its own mask);
+/// otherwise it sits on an 824pt squircle centred in the 1024pt macOS canvas.
+func render(size: Int, fullBleed: Bool = false) -> Data {
     let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: size, pixelsHigh: size, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
     NSGraphicsContext.saveGraphicsState()
     NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
     let s = CGFloat(size)
-    let scale = s / 1024
+    // One unit is one point of the 1024pt macOS canvas, or of the 824pt body when it fills the canvas.
+    let scale = fullBleed ? s / 824 : s / 1024
 
     // macOS icon grid: 824pt body centred in 1024 canvas.
-    let body = NSRect(x: 100 * scale, y: 100 * scale, width: 824 * scale, height: 824 * scale)
-    let squircle = NSBezierPath(roundedRect: body, xRadius: 185 * scale, yRadius: 185 * scale)
+    let body = fullBleed
+        ? NSRect(x: 0, y: 0, width: s, height: s)
+        : NSRect(x: 100 * scale, y: 100 * scale, width: 824 * scale, height: 824 * scale)
+    let squircle = fullBleed ? NSBezierPath(rect: body) : NSBezierPath(roundedRect: body, xRadius: 185 * scale, yRadius: 185 * scale)
     let backgroundTop = srgb(0.35, 0.64, 1.0)
     let backgroundBottom = srgb(0.10, 0.36, 0.92)
     NSGraphicsContext.saveGraphicsState()
-    let shadow = NSShadow()
-    shadow.shadowColor = NSColor.black.withAlphaComponent(0.3)
-    shadow.shadowBlurRadius = 18 * scale
-    shadow.shadowOffset = NSSize(width: 0, height: -8 * scale)
-    shadow.set()
+    if !fullBleed {
+        let shadow = NSShadow()
+        shadow.shadowColor = NSColor.black.withAlphaComponent(0.3)
+        shadow.shadowBlurRadius = 18 * scale
+        shadow.shadowOffset = NSSize(width: 0, height: -8 * scale)
+        shadow.set()
+    }
     backgroundBottom.setFill()
     squircle.fill()
     NSGraphicsContext.restoreGraphicsState()
@@ -41,7 +48,7 @@ func render(size: Int) -> Data {
     squircle.addClip()
     NSGradient(colors: [backgroundTop, backgroundBottom])!.draw(in: body, angle: -90)
     // Soft glow from the top-left.
-    let glowCenter = NSPoint(x: 300 * scale, y: 860 * scale)
+    let glowCenter = NSPoint(x: body.minX + 200 * scale, y: body.minY + 760 * scale)
     NSGradient(colors: [NSColor.white.withAlphaComponent(0.22), NSColor.white.withAlphaComponent(0)])!
         .draw(fromCenter: glowCenter, radius: 0, toCenter: glowCenter, radius: 620 * scale, options: [])
 
@@ -102,15 +109,30 @@ func render(size: Int) -> Data {
     NSGraphicsContext.restoreGraphicsState()
 
     // Highlight along the squircle edge.
-    let edge = NSBezierPath(roundedRect: body.insetBy(dx: 1.5 * scale, dy: 1.5 * scale), xRadius: 184 * scale, yRadius: 184 * scale)
-    edge.lineWidth = 3 * scale
-    NSColor.white.withAlphaComponent(0.25).setStroke()
-    edge.stroke()
+    if !fullBleed {
+        let edge = NSBezierPath(roundedRect: body.insetBy(dx: 1.5 * scale, dy: 1.5 * scale), xRadius: 184 * scale, yRadius: 184 * scale)
+        edge.lineWidth = 3 * scale
+        NSColor.white.withAlphaComponent(0.25).setStroke()
+        edge.stroke()
+    }
 
     NSGraphicsContext.restoreGraphicsState()
-    return rep.representation(using: .png, properties: [:])!
+    guard fullBleed else { return rep.representation(using: .png, properties: [:])! }
+    // App Store icons must not have an alpha channel.
+    let opaque = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+    opaque.draw(rep.cgImage!, in: CGRect(x: 0, y: 0, width: size, height: size))
+    return NSBitmapImageRep(cgImage: opaque.makeImage()!).representation(using: .png, properties: [:])!
 }
 
+if forIOS {
+    let output = root.appendingPathComponent("iOS/Disque/Assets.xcassets/AppIcon.appiconset/AppIcon.png")
+    try render(size: 1024, fullBleed: true).write(to: output)
+    print("Wrote \(output.path)")
+    exit(0)
+}
+
+let iconset = FileManager.default.temporaryDirectory.appendingPathComponent("Disque-\(UUID().uuidString).iconset")
+try FileManager.default.createDirectory(at: iconset, withIntermediateDirectories: true)
 let sizes: [(String, Int)] = [
     ("icon_16x16", 16), ("icon_16x16@2x", 32), ("icon_32x32", 32), ("icon_32x32@2x", 64),
     ("icon_128x128", 128), ("icon_128x128@2x", 256), ("icon_256x256", 256), ("icon_256x256@2x", 512),

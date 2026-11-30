@@ -1,9 +1,21 @@
 import SwiftUI
+#if os(macOS)
+import AppKit
+typealias PlatformColor = NSColor
+#else
+import UIKit
+typealias PlatformColor = UIColor
+#endif
 
 /// Colors resolve per appearance: the window follows the system's light/dark setting, and a view
 /// can pin one with `.environment(\.colorScheme, …)` (e.g. controls drawn over artwork).
 enum Theme {
+    #if os(iOS)
+    /// iOS pages sit on the system background (pure black in dark mode), like the rest of the system.
+    static let background = Color(uiColor: .systemBackground)
+    #else
     static let background = Color.adaptive(light: .rgb(1, 1, 1), dark: .rgb(0.071, 0.071, 0.078))
+    #endif
     static let sidebar = Color.adaptive(light: .rgb(0.957, 0.957, 0.965), dark: .rgb(0.035, 0.035, 0.04))
     static let elevated = Color.adaptive(light: .rgb(0.98, 0.98, 0.985), dark: .rgb(0.105, 0.105, 0.115))
     static let playerBar = Color.adaptive(light: .rgb(0.973, 0.973, 0.978), dark: .rgb(0.055, 0.055, 0.062))
@@ -33,12 +45,6 @@ enum Theme {
         Color.adaptive(light: .black(opacity * 0.45), dark: .black(opacity))
     }
 
-    static let pagePadding: CGFloat = 36
-    /// Left/right inset of sidebar and player bar content.
-    static let chromePadding: CGFloat = 24
-    static let heroTitleSize: CGFloat = 42
-    static let heroArtworkSize: CGFloat = 256
-
     /// Stays dark in both appearances: it stands in for a cover, and its glyphs are white.
     static func placeholderGradient(seed: String) -> LinearGradient {
         let hue = Double(seed.stableHash % 360) / 360
@@ -60,20 +66,30 @@ enum Theme {
 
 extension Color {
     /// A color that resolves against the effective appearance of the view drawing it.
-    static func adaptive(light: NSColor, dark: NSColor) -> Color {
+    static func adaptive(light: PlatformColor, dark: PlatformColor) -> Color {
+        #if os(macOS)
         Color(nsColor: NSColor(name: nil) { appearance in
             appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
         })
+        #else
+        Color(uiColor: UIColor { traits in
+            traits.userInterfaceStyle == .dark ? dark : light
+        })
+        #endif
     }
 }
 
-private extension NSColor {
-    static func rgb(_ red: CGFloat, _ green: CGFloat, _ blue: CGFloat) -> NSColor {
-        NSColor(srgbRed: red, green: green, blue: blue, alpha: 1)
+private extension PlatformColor {
+    static func rgb(_ red: CGFloat, _ green: CGFloat, _ blue: CGFloat, alpha: CGFloat = 1) -> PlatformColor {
+        #if os(macOS)
+        NSColor(srgbRed: red, green: green, blue: blue, alpha: alpha)
+        #else
+        UIColor(red: red, green: green, blue: blue, alpha: alpha)
+        #endif
     }
 
-    static func white(_ alpha: CGFloat) -> NSColor { NSColor(srgbRed: 1, green: 1, blue: 1, alpha: alpha) }
-    static func black(_ alpha: CGFloat) -> NSColor { NSColor(srgbRed: 0, green: 0, blue: 0, alpha: alpha) }
+    static func white(_ alpha: CGFloat) -> PlatformColor { rgb(1, 1, 1, alpha: alpha) }
+    static func black(_ alpha: CGFloat) -> PlatformColor { rgb(0, 0, 0, alpha: alpha) }
 }
 
 /// Font pairings the app can be set in (Settings → Appearance). `display` is used for page and
@@ -102,12 +118,20 @@ enum Typeface: String, CaseIterable, Identifiable {
 
     var summary: String {
         switch self {
-        case .system: "Neutral and native. The macOS default."
+        case .system: "Neutral and native. The \(Self.platformName) default."
         case .rounded: "Softer and friendlier; matches the wordmark."
         case .editorial: "Serif titles over a sans interface, like a liner-notes booklet."
         case .avenir: "Geometric and warm, a classic music-app look."
         case .futura: "Mid-century jazz-sleeve titles over a sans interface."
         }
+    }
+
+    private static var platformName: String {
+        #if os(macOS)
+        "macOS"
+        #else
+        "iOS"
+        #endif
     }
 
     func text(_ size: CGFloat, _ weight: Font.Weight) -> Font {
@@ -132,11 +156,21 @@ enum Typeface: String, CaseIterable, Identifiable {
 extension Font {
     /// Interface text: labels, rows, metadata.
     static func ui(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
-        Typeface.current.text(size, weight)
+        Typeface.current.text(scaled(size), weight)
     }
 
     /// Page, hero and section titles.
     static func display(_ size: CGFloat, _ weight: Font.Weight = .bold) -> Font {
-        Typeface.current.display(size, weight)
+        Typeface.current.display(scaled(size), weight)
+    }
+
+    /// On iOS, sizes follow the Dynamic Type setting (capped so the layouts keep working).
+    /// Views that use these fonts are rebuilt when the setting changes.
+    private static func scaled(_ size: CGFloat) -> CGFloat {
+        #if os(iOS)
+        min(UIFontMetrics.default.scaledValue(for: size), size * 1.6)
+        #else
+        size
+        #endif
     }
 }

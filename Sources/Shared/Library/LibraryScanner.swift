@@ -20,6 +20,9 @@ enum LibraryScanner {
         var files: [ScanFile] = []
         let keySet = Set(resourceKeys)
         for folder in folders {
+            // The enumerator reports files under the folder's real path (/private/var/… for /var/…,
+            // where iOS keeps app data); track paths stay under the folder as the library knows it.
+            let realFolder = realPath(folder).flatMap { $0 == folder ? nil : $0 }
             guard let enumerator = FileManager.default.enumerator(
                 at: URL(fileURLWithPath: folder, isDirectory: true),
                 includingPropertiesForKeys: resourceKeys,
@@ -28,7 +31,10 @@ enum LibraryScanner {
             while let url = enumerator.nextObject() as? URL {
                 guard supportedExtensions.contains(url.pathExtension.lowercased()) else { continue }
                 guard let values = try? url.resourceValues(forKeys: keySet), values.isRegularFile == true else { continue }
-                let path = url.path
+                var path = url.path
+                if let realFolder, LibraryStore.path(path, isInside: realFolder) {
+                    path = folder + path.dropFirst(realFolder.count)
+                }
                 guard seen.insert(path).inserted else { continue }
                 files.append(ScanFile(
                     path: path,
@@ -39,6 +45,12 @@ enum LibraryScanner {
             }
         }
         return files
+    }
+
+    private static func realPath(_ path: String) -> String? {
+        guard let resolved = realpath(path, nil) else { return nil }
+        defer { free(resolved) }
+        return String(cString: resolved)
     }
 
     static func isReachableDirectory(_ path: String) -> Bool {

@@ -1,6 +1,6 @@
 # Disque
 
-A calm, album-first music player for macOS, made for your local music collection. Point it at your music folders and it turns them into a library of covers, artists and genres you can browse. There's no streaming service, no account and nothing to import.
+A calm, album-first music player for Mac, iPhone and iPad, made for your local music collection. Point it at your music folders and it turns them into a library of covers, artists and genres you can browse. There's no streaming service, no account and nothing to import.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/library-dark.webp">
@@ -18,6 +18,17 @@ A calm, album-first music player for macOS, made for your local music collection
 
 It's built around MP3, but M4A/AAC, FLAC, WAV and AIFF files play too.
 
+## On iPhone and iPad
+
+The iOS app has the same library, favorites, playlists, history and queue, laid out for touch: tabs for Library, Favorites, Recent, Playlists and Search, a mini player above the tab bar, and a full-screen Now Playing view with AirPlay. Music keeps playing in the background and from the lock screen. On iPad the tabs turn into a sidebar.
+
+There are two ways to get music in:
+
+- **Add a folder** from iCloud Drive, the device itself or a connected drive. Disque remembers it and reads it in place.
+- **Copy music to Disque.** Anything in Files › On My iPhone › Disque is always part of the library. From a Mac, drag folders onto Disque in Finder's Files tab while your iPhone is connected.
+
+iOS doesn't tell apps when files change, so Disque checks for new music each time you open it. You can also pull down in Library.
+
 <table>
   <tr>
     <td><img src="docs/screenshots/album-light.webp" alt="An album page in light mode"></td>
@@ -25,7 +36,7 @@ It's built around MP3, but M4A/AAC, FLAC, WAV and AIFF files play too.
   </tr>
 </table>
 
-## Keyboard shortcuts
+## Keyboard shortcuts (Mac)
 
 | Shortcut | Action |
 | --- | --- |
@@ -54,12 +65,21 @@ open build/Disque.app
 
 The script puts a ready-to-run `Disque.app` in the `build` folder.
 
+The iPhone and iPad app needs iOS 26.1 or later and Xcode 26 or later. Open `iOS/Disque.xcodeproj` in Xcode, pick your team under Signing & Capabilities, and run it on your device. To try it in the iOS Simulator from the command line:
+
+```bash
+scripts/run-ios.sh
+```
+
 <details>
 <summary>Notes for development</summary>
 
 - `swift build` makes a debug build. `.build/debug/Disque --dump-metadata <folder>` prints what Disque reads from your files.
 - With only the Command Line Tools installed, the macOS 27 SDK can't build the SwiftUI parts. `scripts/build-app.sh` switches to the newest macOS 26 SDK by itself. For a manual build, set it yourself: `SDKROOT=$(xcode-select -p)/SDKs/MacOSX26.5.sdk swift build`.
 - `swift test` runs the tests in `Tests/DisqueTests`. With only the Command Line Tools, also set the SDK as above and point the compiler at the testing macros: `swift test -Xswiftc -plugin-path -Xswiftc $(xcode-select -p)/usr/lib/swift/host/plugins/testing`.
-- The app icon comes from `swift scripts/make-icon.swift`.
+- The app icon comes from `swift scripts/make-icon.swift` (Mac) and `swift scripts/make-icon.swift ios` (iPhone and iPad).
+- The simulator starts without music. `swift scripts/make-demo-library.swift <folder>` makes a small tagged library of test tones; copy it into the app with `cp -R <folder>/* "$(xcrun simctl get_app_container booted app.disque.Disque data)/Documents/"` and reopen Disque.
+- Both apps compile the code in `Sources/Shared`: the library, tag reading, playback, artwork and colors. `Sources/Disque` is the Mac app (built by `Package.swift`) and `iOS/Disque` is the iOS app (built by `iOS/Disque.xcodeproj`). Shared code marks platform differences with `#if os(iOS)` / `#if os(macOS)`.
+- The tests cover the shared code; run them with `swift test` as above.
 
 </details>

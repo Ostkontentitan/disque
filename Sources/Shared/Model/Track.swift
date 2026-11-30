@@ -2,7 +2,7 @@ import Foundation
 
 /// A single audio file in the library, with its normalised metadata.
 struct Track: Identifiable, Hashable, Codable, Sendable {
-    let path: String
+    var path: String
     var title: String
     var artist: String
     var albumArtist: String?

@@ -21,7 +21,7 @@ struct ArtworkFill: View {
     var pixelSize: Int = 400
     var placeholderText: String?
 
-    @State private var image: NSImage?
+    @State private var image: PlatformImage?
 
     init(request: ArtworkRequest?, pixelSize: Int = 400, placeholderText: String? = nil) {
         self.request = request
@@ -34,7 +34,7 @@ struct ArtworkFill: View {
         placeholder
             .overlay {
                 if let image {
-                    Image(nsImage: image)
+                    Image(platformImage: image)
                         .resizable()
                         .interpolation(.high)
                         .aspectRatio(contentMode: .fill)
@@ -149,5 +149,15 @@ struct HeroBackdrop: View {
             }
             .clipped()
             .allowsHitTesting(false)
+    }
+}
+
+extension Image {
+    init(platformImage: PlatformImage) {
+        #if os(macOS)
+        self.init(nsImage: platformImage)
+        #else
+        self.init(uiImage: platformImage)
+        #endif
     }
 }

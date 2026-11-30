@@ -81,6 +81,55 @@ private func track(_ path: String, artist: String, album: String = "Album", albu
 
         #expect(result.map(\.path) == [onDrive.path])
     }
+
+    /// iOS keeps app data under /var, a symlink to /private/var; files must stay under the folder path the library uses.
+    @Test func filesKeepTheFolderPathTheLibraryUses() throws {
+        let real = FileManager.default.temporaryDirectory.appendingPathComponent("disque-test-\(UUID().uuidString)")
+        let link = FileManager.default.temporaryDirectory.appendingPathComponent("disque-link-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: real.appendingPathComponent("Music/Album"), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+        defer {
+            try? FileManager.default.removeItem(at: link)
+            try? FileManager.default.removeItem(at: real)
+        }
+        try Data([0]).write(to: real.appendingPathComponent("Music/Album/01.mp3"))
+
+        let folder = link.path + "/Music"
+        let files = LibraryScanner.enumerate(folders: [folder])
+        #expect(files.map(\.path) == [folder + "/Album/01.mp3"])
+    }
+}
+
+// MARK: - Moved folders
+
+@Suite struct PathRelocationTests {
+    let relocation = PathRelocation([
+        "/old/Documents": "/new/Documents",
+        "/old/Documents/Rock": "/elsewhere/Rock",
+    ])
+
+    @Test func movesPathsInsideAMovedFolder() {
+        #expect(relocation.path("/old/Documents/Jazz/01.mp3") == "/new/Documents/Jazz/01.mp3")
+        #expect(relocation.path("/old/Documents") == "/new/Documents")
+    }
+
+    @Test func nestedFolderWinsOverItsParent() {
+        #expect(relocation.path("/old/Documents/Rock/a.mp3") == "/elsewhere/Rock/a.mp3")
+    }
+
+    @Test func leavesOtherPathsAlone() {
+        #expect(relocation.path("/old/DocumentsBackup/a.mp3") == "/old/DocumentsBackup/a.mp3")
+        #expect(relocation.path("/music/a.mp3") == "/music/a.mp3")
+    }
+
+    @Test func movesFolderBasedAlbumIDs() {
+        let track = track("/old/Documents/Jazz/01.mp3", artist: "Band", album: "Live")
+        let oldID = LibraryIndex.albumKey(for: track)
+        var moved = track
+        moved.path = relocation.path(track.path)
+        #expect(relocation.albumID(oldID) == LibraryIndex.albumKey(for: moved))
+        #expect(relocation.albumID("aa:band|live") == "aa:band|live")
+    }
 }
 
 // MARK: - Player

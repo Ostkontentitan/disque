@@ -1,6 +1,8 @@
-import AppKit
 import Foundation
 import Observation
+#if os(macOS)
+import AppKit
+#endif
 
 /// Owns the library: folders, scanned tracks, derived index, favourites, playlists and history.
 @MainActor
@@ -23,14 +25,26 @@ final class LibraryStore {
     @ObservationIgnored private var scanGeneration = 0
     @ObservationIgnored private var acceptingPartialResults = false
     @ObservationIgnored private var rescanPending = false
-    @ObservationIgnored private var watcher: FolderWatcher?
     @ObservationIgnored private var saveStateTask: Task<Void, Never>?
+    #if os(macOS)
+    @ObservationIgnored private var watcher: FolderWatcher?
     @ObservationIgnored private var mountObserver: NSObjectProtocol?
+    #endif
 
     private static let foldersKey = "libraryFolders"
 
     init() {
+        #if os(iOS)
+        let opened = FolderAccess.openAll()
+        folders = opened.folders
+        if !opened.moved.isEmpty {
+            let relocation = PathRelocation(opened.moved)
+            Persistence.relocate(relocation)
+            Player.relocateSavedState(relocation)
+        }
+        #else
         folders = UserDefaults.standard.stringArray(forKey: Self.foldersKey) ?? []
+        #endif
         if let state = Persistence.loadState() {
             favoriteTracks = state.favoriteTracks
             favoriteAlbums = state.favoriteAlbums
@@ -51,6 +65,7 @@ final class LibraryStore {
         await rebuildIndex(with: relevant)
         hasLoaded = true
         restartWatcher()
+        #if os(macOS)
         // Folders on external drives come back when the drive is connected again.
         mountObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didMountNotification,
@@ -62,6 +77,7 @@ final class LibraryStore {
                 self?.rescan()
             }
         }
+        #endif
         rescan()
     }
 
@@ -103,6 +119,14 @@ final class LibraryStore {
         }
     }
 
+    /// Rescans and returns once the scan is done (for pull to refresh).
+    func refresh() async {
+        rescan()
+        while isScanning {
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+    }
+
     /// Forgets all cached metadata and reads every file again.
     func rebuildFromScratch() {
         Persistence.deleteTrackCache()
@@ -118,14 +142,18 @@ final class LibraryStore {
         if current == revision { index = built }
     }
 
+    /// iOS has no file system events for apps; the iOS app rescans when it comes to the foreground.
     private func restartWatcher() {
+        #if os(macOS)
         watcher = FolderWatcher(paths: folders) { [weak self] in
             self?.rescan()
         }
+        #endif
     }
 
     // MARK: - Folders
 
+    #if os(macOS)
     func presentAddFolderPanel() {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
@@ -140,11 +168,17 @@ final class LibraryStore {
             MainActor.assumeIsolated { self?.addFolders(urls) }
         }
     }
+    #endif
 
     func addFolders(_ urls: [URL]) {
         var changed = false
         for url in urls {
+            #if os(iOS)
+            // Folders picked in Files can only be read through their security-scoped URL.
+            guard let path = FolderAccess.open(url) else { continue }
+            #else
             let path = url.resolvingSymlinksInPath().standardizedFileURL.path
+            #endif
             var isDirectory: ObjCBool = false
             guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory), isDirectory.boolValue else { continue }
             if folders.contains(where: { Self.path(path, isInside: $0) || $0 == path }) { continue }
@@ -152,16 +186,20 @@ final class LibraryStore {
             folders.append(path)
             changed = true
         }
-        guard changed else { return }
+        guard changed else {
+            saveFolders()
+            return
+        }
         folders.sort { $0.localizedStandardCompare($1) == .orderedAscending }
-        UserDefaults.standard.set(folders, forKey: Self.foldersKey)
+        saveFolders()
         restartWatcher()
         rescan()
     }
 
     func removeFolder(_ path: String) {
+        guard canRemoveFolder(path) else { return }
         folders.removeAll { $0 == path }
-        UserDefaults.standard.set(folders, forKey: Self.foldersKey)
+        saveFolders()
         restartWatcher()
         let roots = folders
         let remaining = tracksByPath.values.filter { track in roots.contains { Self.path(track.path, isInside: $0) } }
@@ -170,6 +208,23 @@ final class LibraryStore {
             let snapshot = Array(remaining)
             Task.detached(priority: .utility) { Persistence.saveTracks(snapshot) }
         }
+    }
+
+    /// On iOS the app's own Documents folder always stays in the library.
+    func canRemoveFolder(_ path: String) -> Bool {
+        #if os(iOS)
+        path != FolderAccess.documentsPath
+        #else
+        true
+        #endif
+    }
+
+    private func saveFolders() {
+        #if os(iOS)
+        FolderAccess.retain(only: folders)
+        #else
+        UserDefaults.standard.set(folders, forKey: Self.foldersKey)
+        #endif
     }
 
     nonisolated static func path(_ path: String, isInside folder: String) -> Bool {

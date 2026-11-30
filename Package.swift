@@ -1,6 +1,7 @@
 // swift-tools-version: 6.0
 import PackageDescription
 
+// Builds the macOS app. The iOS app lives in iOS/Disque.xcodeproj; both compile Sources/Shared.
 let package = Package(
     name: "Disque",
     platforms: [.macOS(.v15)],

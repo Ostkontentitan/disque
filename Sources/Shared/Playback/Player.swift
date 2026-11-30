@@ -1,4 +1,3 @@
-import AppKit
 import AVFoundation
 import MediaPlayer
 import Observation
@@ -60,13 +59,16 @@ final class Player {
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
     @ObservationIgnored private var itemStatusObservation: NSKeyValueObservation?
     @ObservationIgnored private var activeItem: AVPlayerItem?
-    @ObservationIgnored private var artworkImage: NSImage?
+    @ObservationIgnored private var artworkImage: PlatformImage?
     @ObservationIgnored private var pendingSeek: Double?
     @ObservationIgnored private var isRestoring = false
     /// Track to add to the history once its item has actually loaded (missing files never count as played).
     @ObservationIgnored private var pendingPlayRecord: Track?
     /// Items that failed in a row; once every queue entry has failed, playback stops instead of looping.
     @ObservationIgnored private var consecutiveFailures = 0
+    #if os(iOS)
+    @ObservationIgnored private var interruptionObserver: NSObjectProtocol?
+    #endif
 
     private enum Keys {
         static let volume = "player.volume"
@@ -100,9 +102,15 @@ final class Player {
     var hasQueue: Bool { !queue.isEmpty }
 
     init() {
+        #if os(iOS)
+        // iOS has no in-app volume control: the hardware buttons set the system volume.
+        volume = 1
+        configureAudioSession()
+        #else
         if let saved = UserDefaults.standard.object(forKey: Keys.volume) as? Double {
             volume = min(max(saved, 0), 1)
         }
+        #endif
         repeatMode = RepeatMode(rawValue: UserDefaults.standard.integer(forKey: Keys.repeatMode)) ?? .off
         engine.actionAtItemEnd = .advance
         applyVolume()
@@ -159,11 +167,11 @@ final class Player {
             if let index = currentIndex ?? (queue.isEmpty ? nil : 0) { startPlayback(at: index) }
             return
         }
-        if engine.timeControlStatus == .paused { engine.play() } else { engine.pause() }
+        if engine.timeControlStatus == .paused { playEngine() } else { engine.pause() }
     }
 
     func resume() {
-        if engine.currentItem == nil { togglePlayPause() } else { engine.play() }
+        if engine.currentItem == nil { togglePlayPause() } else { playEngine() }
     }
 
     func pause() {
@@ -361,9 +369,37 @@ final class Player {
         currentTime = 0
         let item = makeItem(queue[index])
         engine.insert(item, after: nil)
-        if autoplay { engine.play() } else { engine.pause() }
+        if autoplay { playEngine() } else { engine.pause() }
         handleCurrentItemChange()
     }
+
+    private func playEngine() {
+        #if os(iOS)
+        try? AVAudioSession.sharedInstance().setActive(true)
+        #endif
+        engine.play()
+    }
+
+    #if os(iOS)
+    private func configureAudioSession() {
+        // Long-form audio keeps playing in the background and with the screen locked.
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, policy: .longFormAudio)
+        // The system pauses playback for a call or an alarm; resume afterwards when it says so.
+        interruptionObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] notification in
+            guard let info = notification.userInfo,
+                  let rawType = info[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  AVAudioSession.InterruptionType(rawValue: rawType) == .ended,
+                  let rawOptions = info[AVAudioSessionInterruptionOptionKey] as? UInt,
+                  AVAudioSession.InterruptionOptions(rawValue: rawOptions).contains(.shouldResume)
+            else { return }
+            MainActor.assumeIsolated { self?.resume() }
+        }
+    }
+    #endif
 
     private func nextIndex(after index: Int, automatic: Bool) -> Int? {
         guard !queue.isEmpty else { return nil }
@@ -518,7 +554,9 @@ final class Player {
         let center = MPNowPlayingInfoCenter.default()
         guard let track = currentTrack else {
             center.nowPlayingInfo = nil
+            #if os(macOS)
             center.playbackState = .stopped
+            #endif
             return
         }
         var info: [String: Any] = [
@@ -534,7 +572,9 @@ final class Player {
             info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
         }
         center.nowPlayingInfo = info
+        #if os(macOS)
         center.playbackState = isPlaying ? .playing : .paused
+        #endif
     }
 
     private func configureRemoteCommands() {
@@ -612,6 +652,17 @@ final class Player {
         startPlayback(at: start, autoplay: false)
         isRestoring = false
         currentTime = time
+    }
+
+    /// Rewrites the saved queue after library folders moved (see `PathRelocation`).
+    static func relocateSavedState(_ relocation: PathRelocation) {
+        guard let data = UserDefaults.standard.data(forKey: Keys.state),
+              var state = try? JSONDecoder().decode(SavedState.self, from: data) else { return }
+        state.paths = state.paths.map(relocation.path)
+        state.unshuffledPaths = state.unshuffledPaths?.map(relocation.path)
+        if let data = try? JSONEncoder().encode(state) {
+            UserDefaults.standard.set(data, forKey: Keys.state)
+        }
     }
 
     /// Rebuilds the pre-shuffle order from saved paths, reusing the restored queue entries.

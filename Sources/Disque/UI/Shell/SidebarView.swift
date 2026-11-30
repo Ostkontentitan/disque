@@ -167,22 +167,3 @@ struct Wordmark: View {
         }
     }
 }
-
-/// Small record glyph used as the app mark.
-struct VinylMark: View {
-    var size: CGFloat
-
-    var body: some View {
-        ZStack {
-            Circle().fill(Theme.vinylDisc)
-            ForEach(1..<4, id: \.self) { ring in
-                Circle()
-                    .stroke(Theme.vinylGroove, lineWidth: max(0.5, size * 0.012))
-                    .padding(size * (0.06 + CGFloat(ring) * 0.055))
-            }
-            Circle().fill(Theme.accent).padding(size * 0.3)
-            Circle().fill(Theme.sidebar).padding(size * 0.45)
-        }
-        .frame(width: size, height: size)
-    }
-}
