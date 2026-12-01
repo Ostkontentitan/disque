@@ -18,9 +18,46 @@ A calm, album-first music player for Mac, iPhone and iPad, made for your local m
 
 It's built around MP3, but M4A/AAC, FLAC, WAV and AIFF files play too.
 
+<table>
+  <tr>
+    <td><img src="docs/screenshots/album-light.webp" alt="An album page in light mode"></td>
+    <td><img src="docs/screenshots/album-dark.webp" alt="The same album page in dark mode"></td>
+  </tr>
+</table>
+
 ## On iPhone and iPad
 
-The iOS app has the same library, favorites, playlists, history and queue, laid out for touch: tabs for Library, Favorites, Recent, Playlists and Search, a mini player above the tab bar, and a full-screen Now Playing view with AirPlay. Music keeps playing in the background and from the lock screen. On iPad the tabs turn into a sidebar.
+Disque also comes as a matching app for iPhone and iPad, built from the same code as the Mac app. It has the same library, favorites, playlists, history and queue, laid out for touch: tabs for Library, Favorites, Recent, Playlists and Search, a mini player above the tab bar, and a full-screen Now Playing view with AirPlay. Music keeps playing in the background and from the lock screen.
+
+<table>
+  <tr>
+    <td>
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/iphone-library-dark.webp">
+        <img src="docs/screenshots/iphone-library-light.webp" width="250" alt="Disque on iPhone: a two-column grid of album covers with the mini player and tab bar at the bottom">
+      </picture>
+    </td>
+    <td>
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/iphone-album-dark.webp">
+        <img src="docs/screenshots/iphone-album-light.webp" width="250" alt="An album page on iPhone: the cover, Play and Shuffle buttons and the track list">
+      </picture>
+    </td>
+    <td>
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/iphone-nowplaying-dark.webp">
+        <img src="docs/screenshots/iphone-nowplaying-light.webp" width="250" alt="The full-screen Now Playing view on iPhone: a large cover, the progress bar and playback controls">
+      </picture>
+    </td>
+  </tr>
+</table>
+
+On iPad the tabs turn into a sidebar, which leaves room for more covers.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/ipad-library-dark.webp">
+  <img src="docs/screenshots/ipad-library-light.webp" alt="Disque on iPad in landscape: a sidebar with Library, Favorites, Recent, Playlists and Search next to a grid of album covers">
+</picture>
 
 There are two ways to get music in:
 
@@ -28,13 +65,6 @@ There are two ways to get music in:
 - **Copy music to Disque.** Anything in Files › On My iPhone › Disque is always part of the library. From a Mac, drag folders onto Disque in Finder's Files tab while your iPhone is connected.
 
 iOS doesn't tell apps when files change, so Disque checks for new music each time you open it. You can also pull down in Library.
-
-<table>
-  <tr>
-    <td><img src="docs/screenshots/album-light.webp" alt="An album page in light mode"></td>
-    <td><img src="docs/screenshots/album-dark.webp" alt="The same album page in dark mode"></td>
-  </tr>
-</table>
 
 ## Keyboard shortcuts (Mac)
 
