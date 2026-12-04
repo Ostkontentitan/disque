@@ -1,6 +1,9 @@
 import AVFoundation
 import MediaPlayer
 import Observation
+import os
+
+private let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Disque", category: "Player")
 
 enum RepeatMode: Int, Codable {
     case off, all, one
@@ -53,7 +56,8 @@ final class Player {
     }
 
     @ObservationIgnored weak var library: LibraryStore?
-    @ObservationIgnored private let engine = AVQueuePlayer()
+    /// Replaced when it breaks (see `recover`): a failed AVPlayer never plays again.
+    @ObservationIgnored private var engine = AVQueuePlayer()
     @ObservationIgnored private var unshuffledQueue: [QueueEntry]?
     @ObservationIgnored private var timeObserver: Any?
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
@@ -66,8 +70,15 @@ final class Player {
     @ObservationIgnored private var pendingPlayRecord: Track?
     /// Items that failed in a row; once every queue entry has failed, playback stops instead of looping.
     @ObservationIgnored private var consecutiveFailures = 0
+    /// When the engine was last rebuilt after a failure, so a media server that stays down can't cause a loop.
+    @ObservationIgnored private var lastRecovery: Date?
+    /// Checks that playback actually started after it was asked for.
+    @ObservationIgnored private var stallCheck: Task<Void, Never>?
+    /// Set after rebuilding the engine for a stall; cleared once audio plays, so it happens once per attempt.
+    @ObservationIgnored private var recoveredFromStall = false
     #if os(iOS)
     @ObservationIgnored private var interruptionObserver: NSObjectProtocol?
+    @ObservationIgnored private var mediaResetObserver: NSObjectProtocol?
     #endif
 
     private enum Keys {
@@ -112,21 +123,7 @@ final class Player {
         }
         #endif
         repeatMode = RepeatMode(rawValue: UserDefaults.standard.integer(forKey: Keys.repeatMode)) ?? .off
-        engine.actionAtItemEnd = .advance
-        applyVolume()
-
-        timeObserver = engine.addPeriodicTimeObserver(
-            forInterval: CMTime(value: 1, timescale: 4),
-            queue: .main
-        ) { @Sendable [weak self] time in
-            MainActor.assumeIsolated { self?.handleTick(time) }
-        }
-        observations.append(engine.observe(\.timeControlStatus, options: [.new]) { @Sendable [weak self] _, _ in
-            Task { @MainActor in self?.handleStatusChange() }
-        })
-        observations.append(engine.observe(\.currentItem, options: [.new]) { @Sendable [weak self] _, _ in
-            Task { @MainActor in self?.handleCurrentItemChange() }
-        })
+        attachEngine()
         configureRemoteCommands()
     }
 
@@ -359,10 +356,16 @@ final class Player {
         QueuedPlayerItem(url: entry.track.url, entryID: entry.id)
     }
 
-    private func startPlayback(at index: Int, autoplay: Bool = true) {
+    /// - Parameter time: where to continue in the track once it has loaded (only used past the first second).
+    private func startPlayback(at index: Int, autoplay: Bool = true, resumeAt time: Double? = nil) {
         guard queue.indices.contains(index) else { return }
+        if engine.status == .failed {
+            log.error("Replacing a failed player: \(String(describing: self.engine.error), privacy: .public)")
+            replaceEngine()
+        }
         engine.removeAllItems()
         activeItem = nil
+        pendingSeek = time.flatMap { $0 > 1 ? $0 : nil }
         currentIndex = index
         currentTrackID = queue[index].track.id
         duration = queue[index].track.duration
@@ -374,16 +377,133 @@ final class Player {
     }
 
     private func playEngine() {
+        // A broken player (or a track it could no longer load) ignores `play()`: start over with a new one.
+        if currentIndex != nil, engine.status == .failed || engine.currentItem?.status == .failed {
+            recover(reason: "play was requested on a failed player", autoplay: true)
+            return
+        }
         #if os(iOS)
-        try? AVAudioSession.sharedInstance().setActive(true)
+        do {
+            try AVAudioSession.sharedInstance().setActive(true)
+        } catch {
+            log.error("Couldn't activate the audio session: \(error.localizedDescription, privacy: .public)")
+        }
         #endif
         engine.play()
+        watchForStall()
+    }
+
+    // MARK: - Recovering a broken engine
+
+    private func attachEngine() {
+        engine.actionAtItemEnd = .advance
+        applyVolume()
+        timeObserver = engine.addPeriodicTimeObserver(
+            forInterval: CMTime(value: 1, timescale: 4),
+            queue: .main
+        ) { @Sendable [weak self] time in
+            MainActor.assumeIsolated { self?.handleTick(time) }
+        }
+        observations = [
+            engine.observe(\.timeControlStatus, options: [.new]) { @Sendable [weak self] _, _ in
+                Task { @MainActor in self?.handleStatusChange() }
+            },
+            engine.observe(\.currentItem, options: [.new]) { @Sendable [weak self] _, _ in
+                Task { @MainActor in self?.handleCurrentItemChange() }
+            },
+            engine.observe(\.status, options: [.new]) { @Sendable [weak self] _, _ in
+                Task { @MainActor in self?.handleEngineStatusChange() }
+            },
+        ]
+    }
+
+    /// Swaps in a new AVQueuePlayer. A player whose status became `.failed`, or whose media server
+    /// went away, can't play again; until this existed, only relaunching the app made a new one.
+    private func replaceEngine() {
+        stallCheck?.cancel()
+        observations.forEach { $0.invalidate() }
+        observations = []
+        itemStatusObservation = nil
+        if let timeObserver { engine.removeTimeObserver(timeObserver) }
+        timeObserver = nil
+        engine.pause()
+        engine.removeAllItems()
+        engine = AVQueuePlayer()
+        activeItem = nil
+        attachEngine()
+    }
+
+    /// Rebuilds the engine and reloads the current track where it was, playing or paused.
+    func recover(reason: String, autoplay: Bool) {
+        log.error("Rebuilding the player: \(reason, privacy: .public)")
+        lastRecovery = Date()
+        let time = currentTime
+        replaceEngine()
+        consecutiveFailures = 0
+        if let currentIndex, queue.indices.contains(currentIndex) {
+            reload(at: currentIndex, time: time, autoplay: autoplay)
+        }
+        handleStatusChange()
+        updateNowPlaying()
+    }
+
+    /// Recovers from a failure the engine reported, unless it just did: a media server that is still
+    /// down fails every new player straight away. The next play, or the reset notification, tries again.
+    private func recoverAfterFailure(_ reason: String) {
+        if let lastRecovery, Date().timeIntervalSince(lastRecovery) < 2 {
+            log.error("Not rebuilding the player again so soon: \(reason, privacy: .public)")
+            engine.pause()
+            return
+        }
+        recover(reason: reason, autoplay: false)
+    }
+
+    private func handleEngineStatusChange() {
+        guard engine.status == .failed else { return }
+        recoverAfterFailure("the player failed: \(String(describing: engine.error))")
+    }
+
+    /// Loads the entry at `index` and continues at `time`, without counting it as a new play.
+    private func reload(at index: Int, time: Double, autoplay: Bool) {
+        isRestoring = true
+        startPlayback(at: index, autoplay: autoplay, resumeAt: time)
+        isRestoring = false
+        currentTime = time
+    }
+
+    /// Safety net for a player that stays "waiting" although its track has loaded, so pressing play does
+    /// nothing: if playback hasn't started a few seconds after it was asked for, try a new engine once.
+    private func watchForStall() {
+        stallCheck?.cancel()
+        stallCheck = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(8))
+            guard !Task.isCancelled, let self else { return }
+            guard self.engine.rate > 0,
+                  self.engine.timeControlStatus == .waitingToPlayAtSpecifiedRate,
+                  self.engine.currentItem?.status == .readyToPlay,
+                  !self.recoveredFromStall else { return }
+            self.recoveredFromStall = true
+            let waiting = self.engine.reasonForWaitingToPlay?.rawValue ?? "unknown"
+            self.recover(reason: "playback didn't start (waiting: \(waiting))", autoplay: true)
+        }
     }
 
     #if os(iOS)
     private func configureAudioSession() {
-        // Long-form audio keeps playing in the background and with the screen locked.
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, policy: .longFormAudio)
+        applyAudioSessionCategory()
+        // When the media server restarts, every player it served is dead and the session forgets its
+        // settings (and with them background playback): set both up again.
+        mediaResetObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.mediaServicesWereResetNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.applyAudioSessionCategory()
+                self.recover(reason: "media services were reset", autoplay: false)
+            }
+        }
         // The system pauses playback for a call or an alarm; resume afterwards when it says so.
         interruptionObserver = NotificationCenter.default.addObserver(
             forName: AVAudioSession.interruptionNotification,
@@ -397,6 +517,15 @@ final class Player {
                   AVAudioSession.InterruptionOptions(rawValue: rawOptions).contains(.shouldResume)
             else { return }
             MainActor.assumeIsolated { self?.resume() }
+        }
+    }
+
+    private func applyAudioSessionCategory() {
+        // Long-form audio keeps playing in the background and with the screen locked.
+        do {
+            try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, policy: .longFormAudio)
+        } catch {
+            log.error("Couldn't set the audio session category: \(error.localizedDescription, privacy: .public)")
         }
     }
     #endif
@@ -469,7 +598,7 @@ final class Player {
                     }
                     self.updateNowPlaying()
                 case .failed:
-                    self.handleFailedItem()
+                    self.handleFailedItem(item)
                 default:
                     break
                 }
@@ -477,8 +606,21 @@ final class Player {
         }
     }
 
-    private func handleFailedItem() {
+    private func handleFailedItem(_ item: AVPlayerItem) {
         guard let currentIndex else { return }
+        let error = item.error
+        log.error("Couldn't play track \(currentIndex): \(error?.localizedDescription ?? "unknown error", privacy: .public)")
+        // The file is fine but the player isn't: skipping would fail every track in turn and leave
+        // nothing playable. Reload this track on a new player instead.
+        #if os(iOS)
+        let mediaServicesReset = (error as? AVError)?.code == .mediaServicesWereReset
+        #else
+        let mediaServicesReset = false
+        #endif
+        if engine.status == .failed || mediaServicesReset {
+            recoverAfterFailure("the track failed because the player did (\(String(describing: error)))")
+            return
+        }
         pendingPlayRecord = nil
         consecutiveFailures += 1
         // With repeat on, `nextIndex` wraps around; stop once every entry has failed.
@@ -524,6 +666,7 @@ final class Player {
     }
 
     private func handleStatusChange() {
+        if engine.timeControlStatus == .playing { recoveredFromStall = false }
         let playing = engine.currentItem != nil && engine.timeControlStatus != .paused
         guard playing != isPlaying else { return }
         isPlaying = playing
@@ -647,11 +790,7 @@ final class Player {
         let start = available.firstIndex { $0.offset >= savedIndex } ?? 0
         // Only resume mid-track if the saved current track is still there.
         let time = available[start].offset == savedIndex ? state.time : 0
-        pendingSeek = time > 1 ? time : nil
-        isRestoring = true
-        startPlayback(at: start, autoplay: false)
-        isRestoring = false
-        currentTime = time
+        reload(at: start, time: time, autoplay: false)
     }
 
     /// Rewrites the saved queue after library folders moved (see `PathRelocation`).
