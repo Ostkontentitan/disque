@@ -112,6 +112,9 @@ struct AppCommands: Commands {
             Divider()
             Button(router.showQueue ? "Hide Queue" : "Show Queue") { router.showQueue.toggle() }
                 .keyboardShortcut("u", modifiers: [.command, .option])
+            Button(router.showFocusMode ? "Exit Focus Mode" : "Enter Focus Mode") { router.showFocusMode.toggle() }
+                .keyboardShortcut("f", modifiers: [.command, .shift])
+                .disabled(player.currentTrack == nil)
             Divider()
         }
 

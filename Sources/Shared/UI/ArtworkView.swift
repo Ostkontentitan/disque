@@ -20,18 +20,22 @@ struct ArtworkFill: View {
     let request: ArtworkRequest?
     var pixelSize: Int = 400
     var placeholderText: String?
+    /// Without it the view stays transparent until the image has loaded, so a lower-resolution
+    /// copy layered underneath shows through instead of the generated placeholder.
+    var showsPlaceholder = true
 
     @State private var image: PlatformImage?
 
-    init(request: ArtworkRequest?, pixelSize: Int = 400, placeholderText: String? = nil) {
+    init(request: ArtworkRequest?, pixelSize: Int = 400, placeholderText: String? = nil, showsPlaceholder: Bool = true) {
         self.request = request
         self.pixelSize = pixelSize
         self.placeholderText = placeholderText
+        self.showsPlaceholder = showsPlaceholder
         _image = State(initialValue: request.flatMap { ArtworkLoader.shared.cachedImage(for: $0, pixelSize: pixelSize) })
     }
 
     var body: some View {
-        placeholder
+        base
             .overlay {
                 if let image {
                     Image(platformImage: image)
@@ -46,6 +50,11 @@ struct ArtworkFill: View {
     }
 
     private var taskKey: String { "\(request?.key ?? "-")@\(pixelSize)" }
+
+    @ViewBuilder
+    private var base: some View {
+        if showsPlaceholder { placeholder } else { Color.clear }
+    }
 
     private var placeholder: some View {
         Rectangle()

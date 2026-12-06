@@ -59,6 +59,8 @@ final class Router {
     private(set) var forwardStack: [Route] = []
     var searchText = ""
     var showQueue = false
+    /// Focus listening mode: the current cover enlarged over the dimmed window.
+    var showFocusMode = false
     private(set) var searchFocusToken = 0
 
     var newPlaylistRequest: PlaylistRequest?

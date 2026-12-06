@@ -6,6 +6,7 @@ struct RootView: View {
     @Environment(Player.self) private var player
     @Environment(Router.self) private var router
     @State private var isDropTargeted = false
+    @Namespace private var artworkNamespace
     @AppStorage(Typeface.storageKey) private var typeface: Typeface = .system
 
     var body: some View {
@@ -30,8 +31,17 @@ struct RootView: View {
                 .clipped()
                 .background(Theme.background)
             }
-            PlayerBar()
+            PlayerBar(artworkNamespace: artworkNamespace)
+                // Focus mode brings its own controls; don't show a second set through the dimming.
+                .opacity(router.showFocusMode ? 0 : 1)
         }
+        .overlay {
+            if router.showFocusMode, let track = player.currentTrack {
+                FocusModeView(track: track, artworkNamespace: artworkNamespace)
+                    .transition(.opacity)
+            }
+        }
+        .animation(.spring(duration: 0.5, bounce: 0.12), value: router.showFocusMode)
         // Fonts are resolved when views are built, so rebuild the window contents on a typeface change.
         .id(typeface)
         .ignoresSafeArea()
@@ -51,6 +61,9 @@ struct RootView: View {
             if isDropTargeted { DropOverlay() }
         }
         .modifier(PlaylistDialogs())
+        .onChange(of: player.currentTrack == nil) { _, isEmpty in
+            if isEmpty { router.showFocusMode = false }
+        }
         .task {
             player.library = library
             await library.start()

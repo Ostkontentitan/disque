@@ -1,9 +1,12 @@
 import SwiftUI
 
 struct PlayerBar: View {
+    /// Shared with focus mode, whose large cover grows out of the player bar's artwork.
+    let artworkNamespace: Namespace.ID
+
     var body: some View {
         HStack(spacing: 0) {
-            NowPlayingSummary()
+            NowPlayingSummary(artworkNamespace: artworkNamespace)
                 .frame(width: 330, alignment: .leading)
             Spacer(minLength: 16)
             VStack(spacing: 4) {
@@ -25,6 +28,7 @@ struct PlayerBar: View {
 }
 
 private struct NowPlayingSummary: View {
+    let artworkNamespace: Namespace.ID
     @Environment(LibraryStore.self) private var library
     @Environment(Player.self) private var player
     @Environment(Router.self) private var router
@@ -33,11 +37,15 @@ private struct NowPlayingSummary: View {
         if let track = player.currentTrack {
             let album = library.index.album(for: track)
             HStack(spacing: 14) {
-                ArtworkView(request: library.index.artwork(for: track), pixelSize: 160, cornerRadius: 4)
-                    .frame(width: 58, height: 58)
-                    .shadow(color: Theme.shadow(0.4), radius: 6, y: 2)
-                    .onTapGesture { if let album { router.showAlbum(album.id) } }
-                    .help("Go to Album")
+                Group {
+                    // While focus mode is open its large cover stands in for this one.
+                    if router.showFocusMode {
+                        Color.clear
+                    } else {
+                        FocusModeArtworkButton(request: library.index.artwork(for: track), namespace: artworkNamespace)
+                    }
+                }
+                .frame(width: 58, height: 58)
                 VStack(alignment: .leading, spacing: 4) {
                     LinkText(text: track.title, font: .ui(13.5, .semibold), color: Theme.primaryText) {
                         if let album { router.showAlbum(album.id) }
@@ -67,30 +75,67 @@ private struct NowPlayingSummary: View {
     }
 }
 
-private struct TransportControls: View {
+/// The player bar's cover: shows an expand glyph on hover and opens focus mode when clicked.
+private struct FocusModeArtworkButton: View {
+    let request: ArtworkRequest
+    let namespace: Namespace.ID
+    @Environment(Router.self) private var router
+    @State private var hovering = false
+
+    var body: some View {
+        ArtworkView(request: request, pixelSize: 160, cornerRadius: 4)
+            .overlay {
+                if hovering {
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(.black.opacity(0.45))
+                        .overlay {
+                            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(.white)
+                        }
+                        .transition(.opacity)
+                }
+            }
+            .shadow(color: Theme.shadow(0.4), radius: 6, y: 2)
+            .matchedGeometryEffect(id: FocusModeView.artworkID, in: namespace)
+            .contentShape(Rectangle())
+            .onHover { hovering = $0 }
+            .animation(.easeOut(duration: 0.12), value: hovering)
+            .onTapGesture { router.showFocusMode = true }
+            .help("Focus Mode")
+            .accessibilityElement()
+            .accessibilityLabel("Focus Mode")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { router.showFocusMode = true }
+    }
+}
+
+/// Shuffle · previous · play/pause · next · repeat. `scale` enlarges it for focus mode.
+struct TransportControls: View {
+    var scale: CGFloat = 1
     @Environment(Player.self) private var player
 
     var body: some View {
-        HStack(spacing: 20) {
+        HStack(spacing: 20 * scale) {
             ControlButton(
                 systemImage: "shuffle",
-                size: 14,
+                size: 14 * scale,
                 isActive: player.shuffleEnabled,
                 help: player.shuffleEnabled ? "Shuffle On" : "Shuffle Off"
             ) {
                 player.toggleShuffle()
             }
-            ControlButton(systemImage: "backward.fill", size: 17, isEnabled: player.hasQueue, help: "Previous") {
+            ControlButton(systemImage: "backward.fill", size: 17 * scale, isEnabled: player.hasQueue, help: "Previous") {
                 player.previous()
             }
             Button {
                 player.togglePlayPause()
             } label: {
                 Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                    .font(.system(size: 16, weight: .heavy))
+                    .font(.system(size: 16 * scale, weight: .heavy))
                     .foregroundStyle(Theme.playerBar)
-                    .offset(x: player.isPlaying ? 0 : 1.5)
-                    .frame(width: 40, height: 40)
+                    .offset(x: player.isPlaying ? 0 : 1.5 * scale)
+                    .frame(width: 40 * scale, height: 40 * scale)
                     .background(Circle().fill(Theme.primaryText))
                     .contentShape(Circle())
             }
@@ -98,12 +143,12 @@ private struct TransportControls: View {
             .disabled(!player.hasQueue)
             .opacity(player.hasQueue ? 1 : 0.5)
             .help(player.isPlaying ? "Pause" : "Play")
-            ControlButton(systemImage: "forward.fill", size: 17, isEnabled: player.hasQueue, help: "Next") {
+            ControlButton(systemImage: "forward.fill", size: 17 * scale, isEnabled: player.hasQueue, help: "Next") {
                 player.next()
             }
             ControlButton(
                 systemImage: player.repeatMode == .one ? "repeat.1" : "repeat",
-                size: 14,
+                size: 14 * scale,
                 isActive: player.repeatMode != .off,
                 help: ["Repeat Off", "Repeat All", "Repeat One"][player.repeatMode.rawValue]
             ) {
@@ -114,7 +159,7 @@ private struct TransportControls: View {
 }
 
 /// Seek bar with elapsed / total time.
-private struct Scrubber: View {
+struct Scrubber: View {
     @Environment(Player.self) private var player
     @State private var dragValue: Double?
     @State private var hovering = false
